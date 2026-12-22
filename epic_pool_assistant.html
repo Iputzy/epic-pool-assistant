@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#101713">
+<title>Epic Pool Assistant</title>
+<style>
+:root{color-scheme:dark;--bg:#101713;--panel:#1a251e;--line:#314438;--green:#a8f0bd;--muted:#b5c4b9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f3f7f4;font:15px system-ui,-apple-system,sans-serif}
+header{padding:16px 16px 10px}h1{font-size:21px;margin:0 0 4px}p{color:var(--muted);margin:0;font-size:13px;line-height:1.45}
+main{padding:0 12px 22px;max-width:760px;margin:auto}
+.stage{position:relative;width:100%;aspect-ratio:9/16;max-height:68vh;background:#050806;border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:10px 0}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+canvas{touch-action: manipulation}
+.status{padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:10px 0;font-size:13px;color:var(--green)}
+.controls{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+button{border:1px solid var(--line);background:var(--panel);color:#f3f7f4;padding:12px 10px;border-radius:12px;font-weight:650;font-size:14px}
+button.primary{background:var(--green);color:#102016;border-color:var(--green)}
+button.active{outline:2px solid var(--green);background:#25392c}
+button:disabled{opacity:.45}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:center}
+small{color:var(--muted);line-height:1.5;display:block;margin-top:7px}
+label{font-size:13px;color:var(--muted)}
+input[type=range]{width:100%;accent-color:var(--green)}
+@media(min-width:600px){.stage{aspect-ratio:16/10;max-height:65vh}.controls{grid-template-columns:repeat(4,1fr)}}
+</style>
+</head>
+<body>
+<header>
+<h1>🎱 Epic Pool Assistant</h1>
+<p>Scanner kamera + panduan bidikan. Versi prototipe: tandai bola dan lubang dengan menyentuh gambar kamera.</p>
+</header>
+<main>
+<div class="stage" id="stage">
+<video id="video" autoplay playsinline muted></video>
+<canvas id="overlay"></canvas>
+</div>
+<div class="status" id="status">Tekan “Aktifkan kamera”, lalu arahkan HP Android ke layar game.</div>
+<div class="controls">
+<button class="primary" id="start">Aktifkan kamera</button>
+<button id="switch">Balik kamera</button>
+<button id="cue">1 · Tandai bola putih</button>
+<button id="target">2 · Tandai bola sasaran</button>
+<button id="pocket">3 · Tandai lubang</button>
+<button id="clear">Hapus titik</button>
+</div>
+<div class="panel">
+<div class="row"><strong>Ukuran bola (perkiraan)</strong><span id="radiusValue">14 px</span></div>
+<input id="radius" type="range" min="5" max="50" value="14">
+<small>Atur ukuran bola agar titik kontak (ghost ball) lebih mendekati posisi sebenarnya.</small>
+</div>
+<div class="panel">
+<strong>Urutan penggunaan</strong>
+<small>1. Aktifkan kamera dan posisikan HP agar seluruh meja terlihat.<br>
+2. Pilih “Tandai bola putih”, lalu sentuh pusat bola putih pada gambar.<br>
+3. Tandai pusat bola sasaran, kemudian sentuh lubang tujuan.<br>
+4. Garis putih menunjukkan jalur bola putih menuju titik kontak; garis hijau menunjukkan arah bola sasaran.</small>
+<small><b>Catatan:</b> prototipe ini belum mendeteksi bola otomatis. Hasil garis masih perkiraan 2D; sudut kamera, perspektif, spin, pantulan, dan aturan fisika game belum dikalibrasi.</small>
+</div>
+</main>
+<script>
+const video=document.getElementById('video'), canvas=document.getElementById('overlay'),ctx=canvas.getContext('2d');
+const statusEl=document.getElementById('status'), stage=document.getElementById('stage');
+let stream=null,facing='environment',mode='cue',cue=null,target=null,pocket=null;
+let ballR=14;
+const buttons={cue:document.getElementById('cue'),target:document.getElementById('target'),pocket:document.getElementById('pocket')};
+function say(s){statusEl.textContent=s}
+function resize(){
+ const r=stage.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
+ canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);
+ canvas.style.width=r.width+'px';canvas.style.height=r.height+'px';
+ draw();
+}
+function fitPoint(p){return p?{x:p.x*canvas.width,y:p.y*canvas.height}:null}
+function line(a,b,color,width=3,dash=[]){
+ if(!a||!b)return;ctx.beginPath();ctx.setLineDash(dash);ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.strokeStyle=color;ctx.lineWidth=width*(window.devicePixelRatio||1);ctx.stroke();ctx.setLineDash([]);
+}
+function dot(p,color,label){
+ if(!p)return;const q=fitPoint(p),r=ballR*(window.devicePixelRatio||1);
+ ctx.beginPath();ctx.arc(q.x,q.y,r,0,Math.PI*2);ctx.fillStyle=color+'33';ctx.fill();ctx.strokeStyle=color;ctx.lineWidth=2*(window.devicePixelRatio||1);ctx.stroke();
+ ctx.fillStyle='#fff';ctx.font=`bold ${12*(window.devicePixelRatio||1)}px system-ui`;ctx.textAlign='center';ctx.fillText(label,q.x,q.y-r-7);
+}
+function draw(){
+ const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);
+ if(cue)dot(cue,'#ffffff','PUTIH');if(target)dot(target,'#ffb84d','SASARAN');if(pocket)dot(pocket,'#63e6a0','LUBANG');
+ if(cue&&target&&pocket){
+  const dx=pocket.x-target.x,dy=pocket.y-target.y,len=Math.hypot(dx,dy)||1,ux=dx/len,uy=dy/len;
+  const ghost={x:target.x-ux*(ballR*2/Math.max(canvas.width,canvas.height)),y:target.y-uy*(ballR*2/Math.max(canvas.width,canvas.height))};
+  const c=fitPoint(cue),g=fitPoint(ghost),t=fitPoint(target),p=fitPoint(pocket);
+  line(c,g,'#ffffff',3,[7,5]);line(t,p,'#63e6a0',4);
+  ctx.beginPath();ctx.arc(g.x,g.y,ballR*(window.devicePixelRatio||1),0,Math.PI*2);ctx.strokeStyle='#7dd3fc';ctx.lineWidth=2*(window.devicePixelRatio||1);ctx.stroke();
+  ctx.fillStyle='#7dd3fc';ctx.font=`bold ${11*(window.devicePixelRatio||1)}px system-ui`;ctx.fillText('TITIK KONTAK',g.x,g.y+ballR*(window.devicePixelRatio||1)+17);
+ }
+}
+async function startCamera(){
+ try{
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}}});
+  video.srcObject=stream;await video.play();say('Kamera aktif. Arahkan ke layar game sampai meja terlihat penuh.');
+ }catch(e){say('Kamera gagal dibuka: '+e.message+'. Pastikan izin kamera diberikan dan halaman dibuka melalui HTTPS di Chrome.');}
+}
+document.getElementById('start').onclick=startCamera;
+document.getElementById('switch').onclick=()=>{facing=facing==='environment'?'user':'environment';startCamera()};
+Object.entries(buttons).forEach(([key,btn])=>btn.onclick=()=>{
+ mode=key;Object.entries(buttons).forEach(([k,b])=>b.classList.toggle('active',k===key));
+ say(key==='cue'?'Sentuh pusat bola putih pada gambar kamera.':key==='target'?'Sentuh pusat bola sasaran.':'Sentuh lubang tujuan.');
+});
+document.getElementById('clear').onclick=()=>{cue=target=pocket=null;draw();say('Semua titik dihapus. Tandai ulang posisi bola dan lubang.')};
+document.getElementById('radius').oninput=e=>{ballR=+e.target.value;document.getElementById('radiusValue').textContent=ballR+' px';draw()};
+canvas.addEventListener('click',e=>{
+ const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+ if(mode==='cue'){cue={x,y};mode='target';say('Bola putih ditandai. Sekarang tandai pusat bola sasaran.')}
+ else if(mode==='target'){target={x,y};mode='pocket';say('Bola sasaran ditandai. Sekarang tandai lubang tujuan.')}
+ else{pocket={x,y};say('Panduan bidikan dibuat. Periksa garis dan sesuaikan titik bila perlu.')}
+ Object.entries(buttons).forEach(([k,b])=>b.classList.toggle('active',k===mode));draw();
+});
+if(!navigator.mediaDevices?.getUserMedia){say('Browser ini belum mendukung akses kamera. Coba Chrome Android melalui HTTPS.')}
+window.addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>
